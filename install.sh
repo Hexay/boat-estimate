@@ -10,6 +10,9 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-musl ;;
   Darwin-x86_64) target=x86_64-apple-darwin ;;
   Darwin-arm64) target=aarch64-apple-darwin ;;
+  MINGW* | MSYS* | CYGWIN*)
+    echo "boat-estimate: on Windows run this in PowerShell instead: irm https://boat.dev/estimate.ps1 | iex" >&2
+    exit 1 ;;
   *) echo "boat-estimate: no build for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 

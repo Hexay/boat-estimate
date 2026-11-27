@@ -8,6 +8,13 @@ curl -fsSL https://boat.dev/estimate.sh | sh
 curl -fsSL https://boat.dev/estimate.sh | sh -s -- --by-project --size large
 ```
 
+Windows (PowerShell; the TLS line is for Windows PowerShell 5.1, which may default to TLS 1.0):
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://boat.dev/estimate.ps1 | iex
+& ([scriptblock]::Create((irm https://boat.dev/estimate.ps1))) --by-project
+```
+
 | Flag | Default | |
 |---|---|---|
 | `--days N` | 30 | history window; costs are scaled to 30 days |
@@ -34,12 +41,12 @@ in memory.
 
 ## Release
 
-Push a tag `v*`; `.github/workflows/release.yml` builds static binaries for linux/macOS × x86_64/arm64
-and attaches them to the GitHub release. `install.sh` (hosted at `boat.dev/estimate.sh`) downloads the
-latest one. Without the boat.dev host:
+Push a tag `v*`; `.github/workflows/release.yml` builds static binaries for linux/macOS × x86_64/arm64 Windows x86_64/arm64 (`.zip`) and attaches them to the GitHub release. `install.sh` / `install.ps1`
+(hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest one. Without the boat.dev host:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Hexay/boat-estimate/main/install.sh | sh
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://raw.githubusercontent.com/Hexay/boat-estimate/main/install.ps1 | iex
 ```
 
 ## Dev

@@ -8,7 +8,6 @@ mod timestamps;
 mod tui;
 
 use clap::Parser;
-use std::fs::File;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,7 +53,7 @@ fn main() -> ExitCode {
     };
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
 
-    if !args.plain && !args.json && io::stdout().is_terminal() && File::open("/dev/tty").is_ok() {
+    if !args.plain && !args.json && interactive_terminal() {
         let app = tui::App::new(tui::Options {
             root,
             project: args.project,
@@ -98,14 +97,32 @@ fn main() -> ExitCode {
         println!("No Claude Code activity in the last {} days under {}.", args.days, root.display());
         return ExitCode::SUCCESS;
     }
-    let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    report::print(&est, &root, color, args.by_project);
+    report::print(&est, &root, ansi_color(), args.by_project);
     ExitCode::SUCCESS
+}
+
+/// Keys come from the controlling terminal, not stdin, so `curl … | sh` still works.
+#[cfg(unix)]
+fn interactive_terminal() -> bool {
+    io::stdout().is_terminal() && std::fs::File::open("/dev/tty").is_ok()
+}
+
+#[cfg(windows)]
+fn interactive_terminal() -> bool {
+    io::stdout().is_terminal()
+}
+
+fn ansi_color() -> bool {
+    let tty = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    // Also switches legacy Windows consoles into VT mode.
+    #[cfg(windows)]
+    let tty = tty && ratatui::crossterm::ansi_support::supports_ansi();
+    tty
 }
 
 fn default_projects_dir() -> Option<PathBuf> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
+        .or_else(|| std::env::home_dir().map(|h| h.join(".claude")))?;
     Some(config.join("projects"))
 }
