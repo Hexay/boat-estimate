@@ -1,15 +1,22 @@
+mod estimate;
+mod fmt;
 mod model;
 mod pricing;
 mod report;
 mod scan;
 mod timestamps;
+mod tui;
 
 use clap::Parser;
+use std::fs::File;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Estimate what your Claude Code sessions and subagents would cost on boat.dev VMs.
+///
+/// Opens an interactive dashboard in a terminal; prints a report when piped or with --plain.
 #[derive(Parser)]
 #[command(name = "boat-estimate", version)]
 struct Args {
@@ -28,7 +35,13 @@ struct Args {
     /// Claude projects directory [default: $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects]
     #[arg(long)]
     dir: Option<PathBuf>,
-    /// Break VM time down per project
+    /// Print the report instead of opening the dashboard
+    #[arg(long)]
+    plain: bool,
+    /// Print the full estimate as JSON
+    #[arg(long, conflicts_with = "plain")]
+    json: bool,
+    /// Break VM time down per project (report only)
     #[arg(long)]
     by_project: bool,
 }
@@ -39,33 +52,54 @@ fn main() -> ExitCode {
         eprintln!("boat-estimate: can't find your home directory; pass --dir");
         return ExitCode::FAILURE;
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let since = now - i64::from(args.days) * 24 * model::HOUR_MS;
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
 
-    let timelines = match scan::load(&root, since, now, args.project.as_deref()) {
+    if !args.plain && !args.json && io::stdout().is_terminal() && File::open("/dev/tty").is_ok() {
+        let app = tui::App::new(tui::Options {
+            root,
+            project: args.project,
+            days: args.days,
+            idle_min: args.idle,
+            size: pricing::size(&args.size).name,
+            now_ms,
+        });
+        return match tui::run(app) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("boat-estimate: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let since_ms = now_ms - i64::from(args.days) * model::DAY_MS;
+    let timelines = match scan::load(&root, since_ms, now_ms, args.project.as_deref()) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("boat-estimate: can't read {}: {e}", root.display());
             return ExitCode::FAILURE;
         }
     };
+    let settings = estimate::Settings { since_ms, now_ms, idle_min: args.idle, size: pricing::size(&args.size) };
+    let est = estimate::compute(&timelines, &settings);
+    if args.json {
+        return match serde_json::to_writer_pretty(io::stdout().lock(), &est) {
+            Ok(()) => {
+                println!();
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("boat-estimate: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if timelines.is_empty() {
         println!("No Claude Code activity in the last {} days under {}.", args.days, root.display());
         return ExitCode::SUCCESS;
     }
-
-    let active = model::active(&timelines, i64::from(args.idle) * 60_000);
-    let wall = model::wall(&timelines);
-    let report = report::Report {
-        root: &root,
-        days: args.days,
-        idle_min: args.idle,
-        size: pricing::size(&args.size),
-        timelines: &timelines,
-        active: &active,
-        wall: &wall,
-    };
-    report::print(&report, args.by_project);
+    let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    report::print(&est, &root, color, args.by_project);
     ExitCode::SUCCESS
 }
 

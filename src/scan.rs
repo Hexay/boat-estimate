@@ -1,7 +1,8 @@
-use crate::timestamps::line_timestamp;
+use crate::timestamps;
+use memchr::memrchr;
 use rayon::prelude::*;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -89,15 +90,39 @@ fn is_jsonl(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "jsonl")
 }
 
+/// Reads in large blocks and scans each block's complete lines in place; a partial last line is
+/// carried into the next block, and the buffer doubles when a single line outgrows it.
 fn read_timestamps(path: &Path, since_ms: i64, until_ms: i64) -> io::Result<Vec<i64>> {
-    let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
-    let mut line = Vec::new();
+    let mut file = File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut filled = 0;
     let mut ts = Vec::new();
-    while reader.read_until(b'\n', &mut line)? > 0 {
-        if let Some(t) = line_timestamp(&line).filter(|t| (since_ms..=until_ms).contains(t)) {
+    let mut keep = |t: i64| {
+        if (since_ms..=until_ms).contains(&t) {
             ts.push(t);
         }
-        line.clear();
+    };
+    loop {
+        let n = file.read(&mut buf[filled..])?;
+        filled += n;
+        let end = if n == 0 {
+            filled
+        } else {
+            match memrchr(b'\n', &buf[..filled]) {
+                Some(i) => i + 1,
+                None if filled == buf.len() => {
+                    buf.resize(buf.len() * 2, 0);
+                    continue;
+                }
+                None => continue,
+            }
+        };
+        timestamps::for_each(&buf[..end], &mut keep);
+        buf.copy_within(end..filled, 0);
+        filled -= end;
+        if n == 0 {
+            break;
+        }
     }
     ts.sort_unstable();
     Ok(ts)

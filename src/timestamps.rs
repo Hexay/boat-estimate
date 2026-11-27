@@ -1,16 +1,27 @@
+use memchr::memchr;
 use memchr::memmem::Finder;
 use std::sync::LazyLock;
 
 static KEY: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"timestamp\":\""));
 
-/// Epoch milliseconds of a transcript line's `timestamp`, without parsing the JSON.
+/// Calls `f` with the epoch-ms `timestamp` of each line in `chunk` (whole lines only), without
+/// parsing the JSON or copying lines.
 ///
-/// Takes the first `"timestamp":"` on the line. Text inside strings is escaped (`\"`), so only
-/// structural keys match; the nested ones seen in practice (`attachment.timestamp`) equal the
-/// top-level value. Callers range-check the result to drop anything stray.
-pub fn line_timestamp(line: &[u8]) -> Option<i64> {
-    let start = KEY.find(line)? + KEY.needle().len();
-    parse_iso_ms(line.get(start..)?)
+/// Takes the first `"timestamp":"` on a line, then skips to the next newline. Text inside strings
+/// is escaped (`\"`), so only structural keys match; the nested ones seen in practice
+/// (`attachment.timestamp`) equal the top-level value. Callers range-check to drop anything stray.
+pub fn for_each(chunk: &[u8], mut f: impl FnMut(i64)) {
+    let mut pos = 0;
+    while let Some(i) = KEY.find(&chunk[pos..]) {
+        let value = pos + i + KEY.needle().len();
+        if let Some(t) = parse_iso_ms(&chunk[value..]) {
+            f(t);
+        }
+        match memchr(b'\n', &chunk[value..]) {
+            Some(n) => pos = value + n + 1,
+            None => return,
+        }
+    }
 }
 
 /// Parses `YYYY-MM-DDTHH:MM:SS[.mmm]Z` (UTC, as Claude Code writes it).
@@ -43,21 +54,29 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 mod tests {
     use super::*;
 
+    fn collect(chunk: &[u8]) -> Vec<i64> {
+        let mut out = Vec::new();
+        for_each(chunk, |t| out.push(t));
+        out
+    }
+
     #[test]
-    fn parses_top_level_timestamp() {
-        let line = br#"{"type":"user","message":{"content":"say \"timestamp\":\"x\""},"timestamp":"2026-11-07T16:17:09.873Z"}"#;
-        assert_eq!(line_timestamp(line), Some(1_794_068_229_873));
+    fn one_timestamp_per_line_and_escaped_text_ignored() {
+        let chunk = concat!(
+            r#"{"type":"user","message":{"content":"say \"timestamp\":\"x\""},"timestamp":"2026-11-07T16:17:09.873Z"}"#,
+            "\n",
+            r#"{"type":"mode"}"#,
+            "\n",
+            r#"{"type":"attachment","attachment":{"timestamp":"1970-01-01T00:00:01Z"},"timestamp":"1970-01-01T00:00:01Z"}"#,
+            "\n",
+        );
+        assert_eq!(collect(chunk.as_bytes()), vec![1_794_068_229_873, 1_000]);
     }
 
     #[test]
     fn epoch_and_leap_day() {
         assert_eq!(parse_iso_ms(b"1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso_ms(b"2024-02-29T00:00:00.000Z"), Some(1_709_164_800_000));
-    }
-
-    #[test]
-    fn rejects_garbage() {
-        assert_eq!(line_timestamp(br#"{"type":"mode"}"#), None);
         assert_eq!(parse_iso_ms(b"not-a-date-at-all!!!"), None);
     }
 }

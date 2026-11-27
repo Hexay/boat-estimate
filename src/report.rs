@@ -1,170 +1,149 @@
-use crate::model::{self, HOUR_MS, Usage};
-use crate::pricing::{self, PRICES_CHECKED, Quote, SIZES, Size};
-use crate::scan::{Kind, Timeline};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::estimate::{Estimate, Mode, Summary};
+use crate::fmt::{hours, sparkline, thousands, truncate, usd};
+use crate::pricing::{PRICES_CHECKED, SIZES};
+use std::fmt::Display;
 use std::path::Path;
 
-pub struct Report<'a> {
-    pub root: &'a Path,
-    pub days: u32,
-    pub idle_min: u32,
-    pub size: &'static Size,
-    pub timelines: &'a [Timeline],
-    pub active: &'a Usage,
-    pub wall: &'a Usage,
+/// ANSI styling for the plain report; a no-op when color is off.
+struct Paint(bool);
+
+const BOLD: &str = "1";
+const DIM: &str = "2";
+const TEAL: &str = "38;2;45;212;191";
+const SKY: &str = "38;2;56;189;248";
+const AMBER: &str = "38;2;251;191;36";
+const RED: &str = "38;2;248;113;113";
+
+impl Paint {
+    fn p(&self, s: impl Display, code: &str) -> String {
+        if self.0 { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+    }
 }
 
-pub fn print(r: &Report, by_project: bool) {
-    print_header(r);
-    print_size_table(r);
-    print_limits(r);
-    print_plans(r);
+pub fn print(e: &Estimate, root: &Path, color: bool, by_project: bool) {
+    let c = Paint(color);
+    println!(
+        "{} {}",
+        c.p(" ⛵ boat-estimate ", "1;38;2;15;23;42;48;2;45;212;191"),
+        c.p(
+            format!(
+                "{:.0} days · {} projects · {} sessions · {} subagents",
+                e.days_covered,
+                e.projects,
+                thousands(e.sessions),
+                thousands(e.subagents)
+            ),
+            DIM
+        )
+    );
+    println!();
+    print_headline(&c, e);
+    print_size_table(&c, e);
+    for (label, mode) in [("active", Mode::Active), ("wall  ", Mode::Wall)] {
+        let s = e.summary(mode);
+        println!("{} {}  {}", c.p(label, DIM), c.p(sparkline(&s.daily_hours), SKY), c.p("VM-hours per day", DIM));
+    }
+    println!();
+    for (label, mode) in [("active", Mode::Active), ("wall clock", Mode::Wall)] {
+        print_plan(&c, label, e.summary(mode));
+    }
     if by_project {
-        print_projects(r);
+        print_projects(&c, e);
     }
     println!(
-        "\nactive = VM stops after {} min without events (--idle); wall = first to last event.\n\
-         Every session and subagent gets its own VM; each start/resume/fork is one boat start.\n\
-         Prices: docs.boat.dev/pricing, checked {PRICES_CHECKED}. Transcripts: {}",
-        r.idle_min,
-        r.root.display()
+        "\n{}",
+        c.p(
+            format!(
+                "active = VM stops after {} min without events (--idle); wall = first to last event.\n\
+                 Every session and subagent gets its own VM; each start/resume/fork is one boat start.\n\
+                 Prices: docs.boat.dev/pricing, checked {PRICES_CHECKED}. Transcripts: {}",
+                e.idle_min,
+                root.display()
+            ),
+            DIM
+        )
     );
 }
 
-fn print_header(r: &Report) {
-    let projects: BTreeSet<&str> = r.timelines.iter().map(|t| t.project.as_str()).collect();
-    let count = |k: Kind| r.timelines.iter().filter(|t| t.kind == k).count();
+fn print_headline(c: &Paint, e: &Estimate) {
+    let (a, w) = (&e.active, &e.wall);
+    let total = |s: &Summary| s.cheapest.map(|i| usd(s.quotes[i].total_usd)).unwrap_or_else(|| "custom plan".into());
     println!(
-        "boat-estimate · last {} days · {} projects · {} sessions · {} subagents\n",
-        r.days,
-        projects.len(),
-        thousands(count(Kind::Session)),
-        thousands(count(Kind::Subagent)),
+        "  {} {}   {} {}",
+        c.p(format!("{}/mo", total(a)), "1;38;2;74;222;128"),
+        c.p(format!("active · {}", e.size.name), DIM),
+        c.p(format!("{}/mo", total(w)), AMBER),
+        c.p("if VMs never stop (wall clock)", DIM),
+    );
+    println!(
+        "  {}\n",
+        c.p(
+            format!(
+                "{} VM-hours · {} starts (peak {}/min · {}/hour · {}/day) · peak {} at once",
+                hours(a.vm_hours),
+                thousands(a.starts),
+                a.peak_starts[0],
+                a.peak_starts[1],
+                a.peak_starts[2],
+                a.peak_at_once
+            ),
+            DIM
+        )
     );
 }
 
-fn print_size_table(r: &Report) {
-    print!("{:<12}{:>10}", "VM time", "hours");
+fn print_size_table(c: &Paint, e: &Estimate) {
+    print!("{:<12}{:>10}", c.p("VM time", BOLD), c.p("hours", BOLD));
     SIZES.iter().for_each(|s| print!("{:>11}", s.name));
     println!();
-    for (label, u) in [("active", r.active), ("wall clock", r.wall)] {
-        print!("{label:<12}{:>10.1}", u.vm_hours);
-        SIZES.iter().for_each(|s| print!("{:>11}", usd(u.vm_hours * s.usd_per_hour)));
+    for (label, s) in [("active", &e.active), ("wall clock", &e.wall)] {
+        print!("{label:<12}{:>10}", hours(s.vm_hours));
+        for sc in &s.cost_by_size {
+            let cell = format!("{:>11}", usd(sc.usd));
+            print!("{}", if sc.size == e.size.name { c.p(cell, TEAL) } else { cell });
+        }
         println!();
     }
     println!();
 }
 
-fn print_limits(r: &Report) {
-    let a = r.active;
-    println!(
-        "starts      active {} (peak {}/min · {}/hour · {}/day) · wall {}",
-        thousands(a.starts.len()),
-        a.peak_starts(60_000),
-        a.peak_starts(HOUR_MS),
-        a.peak_starts(24 * HOUR_MS),
-        thousands(r.wall.starts.len()),
-    );
-    println!(
-        "at once     active peak {} · wall peak {}   ($20 plan: 12/min · 60/hour · 200/day, 100 at once)\n",
-        a.peak_concurrency(),
-        r.wall.peak_concurrency(),
-    );
-}
-
-fn print_plans(r: &Report) {
-    let scale = 30.0 / f64::from(r.days);
-    println!("cheapest boat plan per month ({} · {}):", r.size.name, r.size.spec);
-    for (label, u) in [("active", r.active), ("wall clock", r.wall)] {
-        let quotes = pricing::quote_all(u, r.size, scale);
-        match pricing::cheapest(&quotes) {
-            Some(q) => println!("  {label:<11} {}", describe(q, &quotes)),
-            None => println!(
-                "  {label:<11} beyond the $2000 plan ({}): needs a custom plan",
-                quotes.last().and_then(|q| q.blocker.as_deref()).unwrap_or("")
-            ),
-        }
-    }
-}
-
-fn describe(q: &Quote, all: &[Quote]) -> String {
-    let plan = q.plan.usd;
-    let mut s = format!("${plan} plan → {}/mo   VM {}", usd(q.total_usd), usd(q.vm_usd));
-    if q.vm_usd > plan {
-        s += &format!(" = plan + {} from wallet", usd(q.vm_usd - plan));
+fn print_plan(c: &Paint, label: &str, s: &Summary) {
+    let Some(best) = s.cheapest.map(|i| &s.quotes[i]) else {
+        let why = s.quotes.last().and_then(|q| q.blocker.as_deref()).unwrap_or("");
+        println!("  {label:<11} {}", c.p(format!("beyond the $2000 plan ({why}): needs a custom plan"), RED));
+        return;
+    };
+    let plan = best.plan.usd;
+    let mut line = format!("{} → {}/mo", c.p(format!("${plan} plan"), TEAL), c.p(usd(best.total_usd), BOLD));
+    if best.vm_usd > plan {
+        line += &format!("  VM {} = plan + {}", usd(best.vm_usd), c.p(format!("{} wallet", usd(best.vm_usd - plan)), AMBER));
     } else {
-        s += " inside plan";
+        line += &format!("  VM {} inside plan", usd(best.vm_usd));
     }
-    if q.starts.extra > 0 {
-        s += &format!(" · {} extra starts {}", thousands(q.starts.extra), usd(q.starts.fees_usd));
+    if best.starts.extra > 0 {
+        line += &format!(" · {} extra starts {}", thousands(best.starts.extra), usd(best.starts.fees_usd));
     }
-    if let Some(o) = all.iter().find(|o| o.plan.usd < plan) {
-        let why = match &o.blocker {
-            Some(b) => b.clone(),
-            None => format!("{} with {} extra starts", usd(o.total_usd), thousands(o.starts.extra)),
-        };
-        s += &format!("   (${} plan: {why})", o.plan.usd);
+    if let Some(o) = s.quotes.iter().find(|o| o.plan.usd < plan) {
+        let why = o.blocker.clone().unwrap_or_else(|| format!("{} with {} extra starts", usd(o.total_usd), thousands(o.starts.extra)));
+        line += &c.p(format!("   (${} plan: {why})", o.plan.usd), DIM);
     }
-    s
+    println!("  {label:<11} {line}");
 }
 
-fn print_projects(r: &Report) {
-    let mut groups: BTreeMap<&str, Vec<&Timeline>> = BTreeMap::new();
-    for t in r.timelines {
-        groups.entry(&t.project).or_default().push(t);
-    }
-    let mut rows: Vec<(&str, usize, usize, f64, f64)> = groups
-        .into_iter()
-        .map(|(name, tls)| {
-            let subs = tls.iter().filter(|t| t.kind == Kind::Subagent).count();
-            let act = model::active(tls.iter().copied(), i64::from(r.idle_min) * 60_000).vm_hours;
-            (name, tls.len() - subs, subs, act, model::wall(tls.iter().copied()).vm_hours)
-        })
-        .collect();
-    rows.sort_by(|a, b| b.3.total_cmp(&a.3));
-    println!("\n{:<44}{:>9}{:>10}{:>10}{:>10}{:>11}", "project", "sessions", "subagents", "active h", "wall h", r.size.name);
-    for (name, sessions, subs, act, wall) in rows {
+fn print_projects(c: &Paint, e: &Estimate) {
+    println!(
+        "\n{}",
+        c.p(format!("{:<34}{:>9}{:>10}{:>10}{:>10}{:>11}", "project", "sessions", "subagents", "active h", "wall h", e.size.name), BOLD)
+    );
+    for r in &e.project_rows {
         println!(
-            "{:<44}{sessions:>9}{subs:>10}{act:>10.1}{wall:>10.1}{:>11}",
-            truncate(name, 43),
-            usd(act * r.size.usd_per_hour)
+            "{:<34}{:>9}{:>10}{:>10}{:>10}{}",
+            truncate(&r.name, 33),
+            r.sessions,
+            r.subagents,
+            hours(r.active_hours),
+            hours(r.wall_hours),
+            c.p(format!("{:>11}", usd(r.active_usd)), TEAL)
         );
-    }
-}
-
-fn usd(v: f64) -> String {
-    let cents = (v * 100.0).round() as u64;
-    format!("${}.{:02}", thousands((cents / 100) as usize), cents % 100)
-}
-
-fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i - 1]),
-        None => s.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_money_and_counts() {
-        assert_eq!(usd(1234.567), "$1,234.57");
-        assert_eq!(usd(0.004), "$0.00");
-        assert_eq!(thousands(1_200_000), "1,200,000");
-        assert_eq!(thousands(999), "999");
     }
 }

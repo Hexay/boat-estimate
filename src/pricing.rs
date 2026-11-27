@@ -2,10 +2,12 @@
 //! (checked 2026-11-27). Update `PRICES_CHECKED` with any change here.
 
 use crate::model::Usage;
+use serde::Serialize;
 use std::collections::VecDeque;
 
 pub const PRICES_CHECKED: &str = "2026-11-27";
 
+#[derive(Serialize)]
 pub struct Size {
     pub name: &'static str,
     pub spec: &'static str,
@@ -24,6 +26,7 @@ pub fn size(name: &str) -> &'static Size {
     SIZES.iter().find(|s| s.name == name).expect("size validated by clap")
 }
 
+#[derive(Serialize)]
 pub struct Plan {
     /// Monthly price; it all comes back as VM time at list rates.
     pub usd: f64,
@@ -45,7 +48,7 @@ const START_CEILING: [f64; 3] = [3.0, 6.0, 6.0];
 /// (up to this multiple of included, price per start)
 const START_BRACKETS: [(f64, f64); 3] = [(1.5, 0.03), (2.0, 0.05), (6.0, 0.07)];
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 pub struct StartBill {
     pub extra: usize,
     pub fees_usd: f64,
@@ -79,6 +82,7 @@ pub fn bill_starts(starts: &[i64], plan: &Plan) -> StartBill {
     bill
 }
 
+#[derive(Serialize)]
 pub struct Quote {
     pub plan: &'static Plan,
     pub vm_usd: f64,
@@ -112,8 +116,11 @@ pub fn quote_all(usage: &Usage, size: &Size, month_scale: f64) -> Vec<Quote> {
         .collect()
 }
 
-pub fn cheapest(quotes: &[Quote]) -> Option<&Quote> {
-    quotes.iter().filter(|q| q.blocker.is_none()).min_by(|a, b| a.total_usd.total_cmp(&b.total_usd))
+/// Index of the cheapest plan that can run the workload; ties go to the smaller plan.
+pub fn cheapest(quotes: &[Quote]) -> Option<usize> {
+    (0..quotes.len())
+        .filter(|&i| quotes[i].blocker.is_none())
+        .min_by(|&a, &b| quotes[a].total_usd.total_cmp(&quotes[b].total_usd))
 }
 
 #[cfg(test)]

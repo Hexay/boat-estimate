@@ -15,7 +15,13 @@ curl -fsSL https://boat.dev/estimate.sh | sh -s -- --by-project --size large
 | `--idle MIN` | 5 | gap after which a VM counts as stopped (active estimate) |
 | `--project TEXT` | all | only project dirs containing TEXT |
 | `--dir PATH` | `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` | |
-| `--by-project` | off | per-project breakdown |
+| `--plain` | off | print the report instead of the dashboard (automatic when piped) |
+| `--json` | off | full estimate as JSON |
+| `--by-project` | off | per-project breakdown (report) |
+
+In a terminal it opens a dashboard: `←→`/`1-4` period (7d/30d/90d/all), `s` size, `+/-` idle,
+`a` active/wall, `↑↓` scroll projects, `q` quit. Transcripts load in the background; every key re-prices
+in memory.
 
 ## Model
 
@@ -41,4 +47,6 @@ curl -fsSL https://raw.githubusercontent.com/Hexay/boat-estimate/main/install.sh
 ```sh
 cargo test
 cargo build --release
+cargo build --profile profiling     # release + symbols, for perf/samply/heaptrack
+uv run --with pillow --with pyte tools/snap.py out.png --keys Right a   # dashboard screenshot
 ```

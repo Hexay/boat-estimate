@@ -1,6 +1,5 @@
-use crate::scan::Timeline;
-
 pub const HOUR_MS: i64 = 3_600_000;
+pub const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// VM runtime implied by a set of timelines under one model.
 pub struct Usage {
@@ -43,15 +42,41 @@ impl Usage {
         }
         peak
     }
+
+    /// VM-hours per UTC day for `days` days from `first_day` (days since epoch).
+    pub fn daily_hours(&self, first_day: i64, days: usize) -> Vec<f64> {
+        let mut out = vec![0.0; days];
+        for &(s, e) in &self.intervals {
+            let mut t = s.max(first_day * DAY_MS);
+            while t < e {
+                let day = t.div_euclid(DAY_MS);
+                let Some(slot) = out.get_mut((day - first_day) as usize) else { break };
+                let next = e.min((day + 1) * DAY_MS);
+                *slot += (next - t) as f64 / HOUR_MS as f64;
+                t = next;
+            }
+        }
+        out
+    }
+
+    pub fn daily_starts(&self, first_day: i64, days: usize) -> Vec<u32> {
+        let mut out = vec![0; days];
+        for &t in &self.starts {
+            if let Some(slot) = usize::try_from(t.div_euclid(DAY_MS) - first_day).ok().and_then(|i| out.get_mut(i)) {
+                *slot += 1;
+            }
+        }
+        out
+    }
 }
 
 /// The VM runs while events arrive and stops `idle_ms` after the last one; the next event resumes it.
-pub fn active<'a>(timelines: impl IntoIterator<Item = &'a Timeline>, idle_ms: i64) -> Usage {
+pub fn active<'a>(timelines: impl IntoIterator<Item = &'a [i64]>, idle_ms: i64) -> Usage {
     let mut intervals = Vec::new();
-    for tl in timelines {
-        let mut seg_start = tl.ts[0];
+    for ts in timelines {
+        let mut seg_start = ts[0];
         let mut last = seg_start;
-        for &t in &tl.ts[1..] {
+        for &t in &ts[1..] {
             if t - last > idle_ms {
                 intervals.push((seg_start, last + idle_ms));
                 seg_start = t;
@@ -64,41 +89,47 @@ pub fn active<'a>(timelines: impl IntoIterator<Item = &'a Timeline>, idle_ms: i6
 }
 
 /// The VM runs from a timeline's first event to its last, idle or not.
-pub fn wall<'a>(timelines: impl IntoIterator<Item = &'a Timeline>) -> Usage {
-    Usage::from_intervals(timelines.into_iter().map(|tl| (tl.ts[0], *tl.ts.last().unwrap())).collect())
+pub fn wall<'a>(timelines: impl IntoIterator<Item = &'a [i64]>) -> Usage {
+    Usage::from_intervals(timelines.into_iter().map(|ts| (ts[0], ts[ts.len() - 1])).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::Kind;
 
     const MIN: i64 = 60_000;
 
-    fn tl(mins: &[i64]) -> Timeline {
-        Timeline { project: "p".into(), kind: Kind::Session, ts: mins.iter().map(|m| m * MIN).collect() }
+    fn ts(mins: &[i64]) -> Vec<i64> {
+        mins.iter().map(|m| m * MIN).collect()
     }
 
     #[test]
     fn active_splits_on_idle_and_counts_resumes() {
-        let u = active([&tl(&[0, 1, 3, 240, 242])], 5 * MIN);
+        let u = active([ts(&[0, 1, 3, 240, 242]).as_slice()], 5 * MIN);
         assert_eq!(u.starts, vec![0, 240 * MIN]);
         assert!((u.vm_hours - (8.0 + 7.0) / 60.0).abs() < 1e-9);
     }
 
     #[test]
     fn wall_is_first_to_last() {
-        let u = wall([&tl(&[0, 1, 3, 240, 242])]);
+        let u = wall([ts(&[0, 1, 3, 240, 242]).as_slice()]);
         assert_eq!(u.starts.len(), 1);
         assert!((u.vm_hours - 242.0 / 60.0).abs() < 1e-9);
     }
 
     #[test]
     fn concurrency_and_start_windows() {
-        let (a, b, c) = (tl(&[0, 10]), tl(&[5, 20]), tl(&[10, 30]));
-        let u = wall([&a, &b, &c]);
+        let (a, b, c) = (ts(&[0, 10]), ts(&[5, 20]), ts(&[10, 30]));
+        let u = wall([a.as_slice(), &b, &c]);
         assert_eq!(u.peak_concurrency(), 2);
         assert_eq!(u.peak_starts(6 * MIN), 2);
         assert_eq!(u.peak_starts(HOUR_MS), 3);
+    }
+
+    #[test]
+    fn daily_series_split_across_midnight() {
+        let u = wall([[DAY_MS - HOUR_MS, DAY_MS + 2 * HOUR_MS].as_slice()]);
+        assert_eq!(u.daily_hours(0, 2), vec![1.0, 2.0]);
+        assert_eq!(u.daily_starts(0, 2), vec![1, 0]);
     }
 }
