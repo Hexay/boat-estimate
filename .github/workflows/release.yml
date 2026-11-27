@@ -65,6 +65,8 @@ jobs:
       id-token: write
     env:
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # setup-node puts a placeholder in NODE_AUTH_TOKEN when it's empty, so gate on the secret itself.
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -73,7 +75,7 @@ jobs:
         with: { merge-multiple: true, path: dist }
       - run: npm/stage.sh dist "${GITHUB_REF_NAME#v}" npm-dist
       - name: publish (platform packages first, launcher last)
-        if: env.NODE_AUTH_TOKEN != ''
+        if: env.HAS_NPM_TOKEN == 'true'
         run: |
           for d in npm-dist/boat-estimate-*/ npm-dist/boat-estimate/; do
             npm publish --access public --provenance "$d"
