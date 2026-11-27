@@ -2,20 +2,22 @@
 //
 //   node npm/build.mjs <bins-dir> <version> <out-dir>
 //
-// <bins-dir>/<rust-target>/boat-estimate[.exe] → <out-dir>/boat-estimate-<os>-<cpu>/ (one per binary,
+// <bins-dir>/<rust-target>/boat-estimate[.exe] → <out-dir>/<platform package>/ (one per binary,
 // os/cpu-gated) plus <out-dir>/boat-estimate/ (launcher + optionalDependencies on all of them).
 // npm installs only the platform package matching the user's machine.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Rust target → [process.platform, process.arch, npm package name]. The launcher looks names up in
+// the platforms.json written below. npm's spam filter rejected "boat-estimate-win32-x64".
 const TARGETS = {
-  "x86_64-unknown-linux-musl": ["linux", "x64"],
-  "aarch64-unknown-linux-musl": ["linux", "arm64"],
-  "x86_64-apple-darwin": ["darwin", "x64"],
-  "aarch64-apple-darwin": ["darwin", "arm64"],
-  "x86_64-pc-windows-msvc": ["win32", "x64"],
-  "aarch64-pc-windows-msvc": ["win32", "arm64"],
+  "x86_64-unknown-linux-musl": ["linux", "x64", "boat-estimate-linux-x64"],
+  "aarch64-unknown-linux-musl": ["linux", "arm64", "boat-estimate-linux-arm64"],
+  "x86_64-apple-darwin": ["darwin", "x64", "boat-estimate-darwin-x64"],
+  "aarch64-apple-darwin": ["darwin", "arm64", "boat-estimate-darwin-arm64"],
+  "x86_64-pc-windows-msvc": ["win32", "x64", "boat-estimate-windows-x64"],
+  "aarch64-pc-windows-msvc": ["win32", "arm64", "boat-estimate-win32-arm64"],
 };
 
 const [binsDir, version, outDir] = process.argv.slice(2);
@@ -35,11 +37,12 @@ const writeJson = (path, obj) => writeFileSync(path, JSON.stringify(obj, null, 2
 
 rmSync(outDir, { recursive: true, force: true });
 const optional = {};
-for (const [target, [os, cpu]] of Object.entries(TARGETS)) {
+const platforms = {};
+for (const [target, [os, cpu, name]] of Object.entries(TARGETS)) {
   const exe = os === "win32" ? "boat-estimate.exe" : "boat-estimate";
   const src = join(binsDir, target, exe);
   if (!existsSync(src)) throw new Error(`missing ${src}`);
-  const name = `boat-estimate-${os}-${cpu}`;
+  platforms[`${os}-${cpu}`] = name;
   const dir = join(outDir, name);
   mkdirSync(join(dir, "bin"), { recursive: true });
   copyFileSync(src, join(dir, "bin", exe));
@@ -59,6 +62,7 @@ const main = join(outDir, "boat-estimate");
 mkdirSync(join(main, "bin"), { recursive: true });
 copyFileSync(join(here, "launcher.js"), join(main, "bin", "boat-estimate.js"));
 chmodSync(join(main, "bin", "boat-estimate.js"), 0o755);
+writeJson(join(main, "bin", "platforms.json"), platforms);
 copyFileSync(join(here, "..", "README.md"), join(main, "README.md"));
 writeJson(join(main, "package.json"), {
   name: "boat-estimate",

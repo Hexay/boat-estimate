@@ -3,7 +3,8 @@
 "use strict";
 const { spawnSync } = require("node:child_process");
 
-const pkg = `boat-estimate-${process.platform}-${process.arch}`;
+const platform = `${process.platform}-${process.arch}`;
+const pkg = require("./platforms.json")[platform];
 const exe = process.platform === "win32" ? "boat-estimate.exe" : "boat-estimate";
 
 let bin;
@@ -11,7 +12,7 @@ try {
   bin = require.resolve(`${pkg}/bin/${exe}`);
 } catch {
   console.error(
-    `boat-estimate: no prebuilt binary for ${process.platform}-${process.arch} (${pkg} not installed).\n` +
+    `boat-estimate: no prebuilt binary for ${platform}${pkg ? ` (${pkg} not installed)` : ""}.\n` +
       "Builds exist for linux/macOS/windows on x64 and arm64. Try `npm i -g boat-estimate`, or build from\n" +
       "source: cargo install --git https://github.com/Hexay/boat-estimate"
   );
