@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, zig: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04, zig: true }
+          - { target: x86_64-apple-darwin, os: macos-15, zig: false }
+          - { target: aarch64-apple-darwin, os: macos-15, zig: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - if: matrix.zig
+        run: pip install ziglang==0.13.0 && cargo install cargo-zigbuild@0.19.8 --locked
+      - if: matrix.zig
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}
+      - if: ${{ !matrix.zig }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: tar -czf boat-estimate-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release boat-estimate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: boat-estimate-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: dist }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tar.gz
+          make_latest: true
