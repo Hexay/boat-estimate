@@ -4,6 +4,13 @@ Reads your Claude Code transcripts (`~/.claude/projects`) and estimates what run
 subagents on [boat](https://boat.dev) VMs would cost per month.
 
 ```sh
+npx boat-estimate
+npx boat-estimate --by-project --size large
+```
+
+Without Node:
+
+```sh
 curl -fsSL https://boat.dev/estimate.sh | sh
 curl -fsSL https://boat.dev/estimate.sh | sh -s -- --by-project --size large
 ```
@@ -41,7 +48,9 @@ in memory.
 
 ## Release
 
-Push a tag `v*`; `.github/workflows/release.yml` builds static binaries for linux/macOS × x86_64/arm64 Windows x86_64/arm64 (`.zip`) and attaches them to the GitHub release. `install.sh` / `install.ps1`
+Bump `version` in `Cargo.toml`, then push a tag `v<version>`. `.github/workflows/release.yml` publishes the
+npm packages (`npm/build.mjs`: one per platform plus the `boat-estimate` launcher; needs the `NPM_TOKEN`
+repo secret) and builds static binaries for linux/macOS × x86_64/arm64 Windows x86_64/arm64 (`.zip`) and attaches them to the GitHub release. `install.sh` / `install.ps1`
 (hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest one. Without the boat.dev host:
 
 ```sh

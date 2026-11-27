@@ -10,14 +10,15 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, zig: true }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04, zig: true }
-          - { target: x86_64-apple-darwin, os: macos-15, zig: false }
-          - { target: aarch64-apple-darwin, os: macos-15, zig: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, zig: false }
-          - { target: aarch64-pc-windows-msvc, os: windows-2025, zig: false }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+          - { target: aarch64-pc-windows-msvc, os: windows-2025 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -28,12 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.target }}
-      - if: matrix.zig
-        run: pip install ziglang==0.13.0 && cargo install cargo-zigbuild@0.19.8 --locked
-      - if: matrix.zig
-        run: cargo zigbuild --release --locked --target ${{ matrix.target }}
-      - if: ${{ !matrix.zig }}
-        run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: package
         run: |
           out="$PWD/boat-estimate-${{ matrix.target }}"
@@ -60,3 +56,25 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
           make_latest: true
+
+  npm:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, registry-url: "https://registry.npmjs.org" }
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true, path: dist }
+      - run: npm/stage.sh dist "${GITHUB_REF_NAME#v}" npm-dist
+      - name: publish (platform packages first, launcher last)
+        if: env.NODE_AUTH_TOKEN != ''
+        run: |
+          for d in npm-dist/boat-estimate-*/ npm-dist/boat-estimate/; do
+            npm publish --access public --provenance "$d"
+          done
