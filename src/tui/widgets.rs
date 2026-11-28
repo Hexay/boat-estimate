@@ -5,10 +5,12 @@ use ratatui::text::{Line, Span};
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const LEFT_EIGHTHS: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
 
-/// Column chart, one column per value, keeping the newest values that fit in `width`.
+/// Column chart keeping the newest values that fit in `width`, each column widened to fill it.
 /// Rows shade by height; columns above `limit` shade amber to red instead.
 pub fn columns(values: &[f64], width: u16, height: u16, limit: Option<f64>) -> Vec<Line<'static>> {
-    let shown = &values[values.len().saturating_sub(usize::from(width))..];
+    let width = usize::from(width);
+    let col = (width / values.len().max(1)).max(1);
+    let shown = &values[values.len().saturating_sub(width / col)..];
     let max = shown.iter().cloned().fold(0.0, f64::max);
     let h = usize::from(height);
     (0..h)
@@ -23,7 +25,7 @@ pub fn columns(values: &[f64], width: u16, height: u16, limit: Option<f64>) -> V
                         Some(l) if v > l => theme::heat((v - l) / (max - l).max(1.0)),
                         _ => theme::gradient(row as f64 / h.max(1) as f64),
                     };
-                    Span::styled(cell.to_string(), Style::new().fg(color))
+                    Span::styled(cell.to_string().repeat(col), Style::new().fg(color))
                 })
                 .collect();
             Line::from(spans)
@@ -35,7 +37,7 @@ pub fn columns(values: &[f64], width: u16, height: u16, limit: Option<f64>) -> V
 pub fn hbar(frac: f64, width: usize) -> String {
     let eighths = (frac.clamp(0.0, 1.0) * (width * 8) as f64).round() as usize;
     let mut s = "█".repeat(eighths / 8);
-    if eighths % 8 > 0 {
+    if !eighths.is_multiple_of(8) {
         s.push(LEFT_EIGHTHS[eighths % 8]);
     }
     format!("{s:<width$}")
@@ -43,10 +45,7 @@ pub fn hbar(frac: f64, width: usize) -> String {
 
 /// `label value` pair for the header, value on a chip background.
 pub fn chip(label: &str, value: String, value_style: Style) -> [Span<'static>; 2] {
-    [
-        Span::styled(format!("  {label} "), theme::dim()),
-        Span::styled(format!(" {value} "), value_style.bg(CHIP)),
-    ]
+    [Span::styled(format!("  {label} "), theme::dim()), Span::styled(format!(" {value} "), value_style.bg(CHIP))]
 }
 
 pub fn key(k: &str, what: &str) -> [Span<'static>; 2] {

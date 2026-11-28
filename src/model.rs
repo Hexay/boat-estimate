@@ -50,7 +50,9 @@ impl Usage {
             let mut t = s.max(first_day * DAY_MS);
             while t < e {
                 let day = t.div_euclid(DAY_MS);
-                let Some(slot) = out.get_mut((day - first_day) as usize) else { break };
+                let Some(slot) = out.get_mut((day - first_day) as usize) else {
+                    break;
+                };
                 let next = e.min((day + 1) * DAY_MS);
                 *slot += (next - t) as f64 / HOUR_MS as f64;
                 t = next;

@@ -1,13 +1,17 @@
+mod cache;
 mod estimate;
 mod fmt;
 mod model;
 mod pricing;
 mod report;
 mod scan;
+mod sources;
 mod timestamps;
 mod tui;
 
 use clap::Parser;
+use estimate::Subagents;
+use scan::{Agent, Roots};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +35,9 @@ struct Args {
     /// Minutes without events before a VM counts as stopped (active estimate)
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
     idle: u32,
+    /// Agents whose transcripts to read
+    #[arg(long, value_enum, value_delimiter = ',', default_values_t = Agent::ALL)]
+    agents: Vec<Agent>,
     /// Claude projects directory [default: $CLAUDE_CONFIG_DIR/projects or ~/.claude/projects]
     #[arg(long)]
     dir: Option<PathBuf>,
@@ -43,24 +50,34 @@ struct Args {
     /// Break VM time down per project (report only)
     #[arg(long)]
     by_project: bool,
+    /// Bill each subagent as its own VM, or on its parent session's VM (how Claude Code runs them)
+    #[arg(long, value_enum, default_value_t = Subagents::Own)]
+    subagents: Subagents,
+    /// Re-read every transcript instead of only what changed since the last run
+    #[arg(long)]
+    no_cache: bool,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let Some(root) = args.dir.clone().or_else(default_projects_dir) else {
+    let roots = Roots::new(&args.agents, args.dir.clone());
+    let dirs = roots.describe();
+    if dirs.is_empty() {
         eprintln!("boat-estimate: can't find your home directory; pass --dir");
         return ExitCode::FAILURE;
-    };
+    }
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
 
     if !args.plain && !args.json && interactive_terminal() {
         let app = tui::App::new(tui::Options {
-            root,
+            roots,
             project: args.project,
             days: args.days,
             idle_min: args.idle,
             size: pricing::size(&args.size).name,
             now_ms,
+            cache: !args.no_cache,
+            subagents: args.subagents,
         });
         return match tui::run(app) {
             Ok(()) => ExitCode::SUCCESS,
@@ -72,15 +89,22 @@ fn main() -> ExitCode {
     }
 
     let since_ms = now_ms - i64::from(args.days) * model::DAY_MS;
-    let timelines = match scan::load(&root, since_ms, now_ms, args.project.as_deref()) {
+    let loaded = match scan::load(&roots, since_ms, now_ms, args.project.as_deref(), !args.no_cache) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("boat-estimate: can't read {}: {e}", root.display());
+            eprintln!("boat-estimate: can't read {dirs}: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let settings = estimate::Settings { since_ms, now_ms, idle_min: args.idle, size: pricing::size(&args.size) };
-    let est = estimate::compute(&timelines, &settings);
+    let settings = estimate::Settings {
+        since_ms,
+        now_ms,
+        history_start_ms: loaded.history_start_ms,
+        idle_min: args.idle,
+        size: pricing::size(&args.size),
+        subagents: args.subagents,
+    };
+    let est = estimate::compute(&loaded.timelines, &settings);
     if args.json {
         return match serde_json::to_writer_pretty(io::stdout().lock(), &est) {
             Ok(()) => {
@@ -93,11 +117,11 @@ fn main() -> ExitCode {
             }
         };
     }
-    if timelines.is_empty() {
-        println!("No Claude Code activity in the last {} days under {}.", args.days, root.display());
+    if loaded.timelines.is_empty() {
+        println!("No agent activity in the last {} under {dirs}.", fmt::count(args.days as usize, "day"));
         return ExitCode::SUCCESS;
     }
-    report::print(&est, &root, ansi_color(), args.by_project);
+    report::print(&est, &dirs, ansi_color(), args.by_project);
     ExitCode::SUCCESS
 }
 
@@ -118,11 +142,4 @@ fn ansi_color() -> bool {
     #[cfg(windows)]
     let tty = tty && ratatui::crossterm::ansi_support::supports_ansi();
     tty
-}
-
-fn default_projects_dir() -> Option<PathBuf> {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|h| h.join(".claude")))?;
-    Some(config.join("projects"))
 }

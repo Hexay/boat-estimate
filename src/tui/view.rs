@@ -1,8 +1,8 @@
+use super::App;
 use super::theme::{self, AMBER, CHIP, DIM, FG, GREEN, INK, RED, SKY, TEAL};
 use super::widgets::{chip, columns, hbar, key};
-use super::App;
-use crate::estimate::{Mode, ProjectRow, Summary};
-use crate::fmt::{hours, thousands, truncate, usd, usd_short};
+use crate::estimate::{Mode, ProjectRow, Subagents, Summary};
+use crate::fmt::{count, hours, thousands, truncate, usd, usd_short};
 use crate::pricing::PLANS;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -40,7 +40,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     f.render_widget(footer_line(), footer);
 }
 
-fn panel(title: &str) -> Block<'_> {
+fn panel(title: &str) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(CHIP))
@@ -49,7 +49,7 @@ fn panel(title: &str) -> Block<'_> {
 
 fn header_line(app: &App) -> Paragraph<'static> {
     let size = &crate::pricing::SIZES[app.size];
-    let period = app.periods[app.period].map_or("all time".to_owned(), |d| format!("{d} days"));
+    let period = app.periods[app.period].map_or("all time".to_owned(), |d| crate::fmt::count(d as usize, "day"));
     let (mode, mode_color) = match app.mode {
         Mode::Active => ("ACTIVE", GREEN),
         Mode::Wall => ("WALL CLOCK", AMBER),
@@ -59,21 +59,31 @@ fn header_line(app: &App) -> Paragraph<'static> {
     spans.extend(chip("size", format!("{} · {}", size.name, size.spec), theme::bold(FG)));
     spans.extend(chip("idle", format!("{} min", app.idle_steps[app.idle]), theme::bold(FG)));
     spans.extend(chip("model", mode.to_owned(), theme::bold(mode_color)));
+    let subagents = if app.subagents == Subagents::Own { "own VM" } else { "parent's VM" };
+    spans.extend(chip("subagents", subagents.to_owned(), theme::bold(FG)));
     if let Some((since, _)) = &app.loading {
-        let what = if *since == 0 { "all time".to_owned() } else { format!("{} days", (app.opts.now_ms - since) / crate::model::DAY_MS) };
-        spans.push(Span::styled(format!("  {} reading {what} of transcripts…", SPINNER[app.tick % SPINNER.len()]), Style::new().fg(AMBER)));
+        let what = if *since == 0 {
+            "all time".to_owned()
+        } else {
+            crate::fmt::count(((app.opts.now_ms - since) / crate::model::DAY_MS) as usize, "day")
+        };
+        spans.push(Span::styled(
+            format!("  {} reading {what} of transcripts…", SPINNER[app.tick % SPINNER.len()]),
+            Style::new().fg(AMBER),
+        ));
     }
     Paragraph::new(Line::from(spans))
 }
 
 fn hero_panel(app: &App, s: &Summary) -> Paragraph<'static> {
     let e = &app.est;
-    let block = panel("what your Claude Code agents would cost on boat");
+    let block = panel(&format!("what your {} sessions would cost on boat", e.agents_label()));
     if let Some(err) = &app.error {
         return Paragraph::new(Span::styled(err.clone(), Style::new().fg(RED))).block(block);
     }
     if e.sessions + e.subagents == 0 {
-        let msg = if app.loading.is_some() { "reading your Claude Code transcripts…" } else { "no Claude Code activity in this period" };
+        let msg =
+            if app.loading.is_some() { "reading your transcripts…" } else { "no agent activity in this period" };
         return Paragraph::new(Span::styled(format!("  {msg}"), theme::dim())).block(block);
     }
     let other = e.summary(if app.mode == Mode::Active { Mode::Wall } else { Mode::Active });
@@ -85,7 +95,13 @@ fn hero_panel(app: &App, s: &Summary) -> Paragraph<'static> {
                 Span::styled(format!("  {}", usd(q.total_usd)), theme::bold(GREEN).add_modifier(Modifier::UNDERLINED)),
                 Span::styled(" / month", theme::bold(FG)),
                 Span::styled(format!("   on the ${} plan", q.plan.usd), Style::new().fg(FG)),
-                Span::styled(format!("      {other_label}: {}/mo", other.cheapest.map_or("custom".into(), |i| usd(other.quotes[i].total_usd))), theme::dim()),
+                Span::styled(
+                    format!(
+                        "      {other_label}: {}/mo",
+                        other.cheapest.map_or("custom".into(), |i| usd(other.quotes[i].total_usd))
+                    ),
+                    theme::dim(),
+                ),
             ]));
             let mut parts = vec![
                 Span::styled("  plan ", theme::dim()),
@@ -93,7 +109,10 @@ fn hero_panel(app: &App, s: &Summary) -> Paragraph<'static> {
                 Span::styled("  +  wallet ", theme::dim()),
                 Span::styled(usd((q.vm_usd - q.plan.usd).max(0.0)), Style::new().fg(AMBER)),
                 Span::styled("  +  extra starts ", theme::dim()),
-                Span::styled(format!("{} ({})", usd(q.starts.fees_usd), thousands(q.starts.extra)), Style::new().fg(SKY)),
+                Span::styled(
+                    format!("{} ({})", usd(q.starts.fees_usd), thousands(q.starts.extra)),
+                    Style::new().fg(SKY),
+                ),
             ];
             if q.vm_usd < q.plan.usd {
                 parts.push(Span::styled(format!("   VM time {} fits inside the plan", usd(q.vm_usd)), theme::dim()));
@@ -105,13 +124,13 @@ fn hero_panel(app: &App, s: &Summary) -> Paragraph<'static> {
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         format!(
-            "  {} VM-hours · {} starts · peak {} at once · {} sessions · {} subagents · {} projects",
+            "  {} VM-hours · {} · peak {} at once · {} · {} · {}",
             hours(s.vm_hours),
-            thousands(s.starts),
+            count(s.starts, "start"),
             s.peak_at_once,
-            thousands(e.sessions),
-            thousands(e.subagents),
-            e.projects,
+            count(e.sessions, "session"),
+            count(e.subagents, "subagent"),
+            count(e.projects, "project"),
         ),
         theme::dim(),
     )));
@@ -126,7 +145,12 @@ fn draw_charts(f: &mut Frame, area: Rect, app: &App, s: &Summary) {
     let max_s = starts.iter().cloned().fold(0.0, f64::max);
     let charts = [
         (top, format!("VM-hours per day · max {}", hours(max_h)), &s.daily_hours, None),
-        (bottom, format!("starts per day · max {} · ${} plan includes {}", max_s, plan.usd, plan.included_starts[2]), &starts, Some(plan.included_starts[2])),
+        (
+            bottom,
+            format!("starts per day · max {} · ${} plan includes {}", max_s, plan.usd, plan.included_starts[2]),
+            &starts,
+            Some(plan.included_starts[2]),
+        ),
     ];
     for (rect, title, values, limit) in charts {
         let block = panel(&title);
@@ -144,10 +168,18 @@ fn plans_panel(s: &Summary) -> Table<'static> {
         let (note, note_style) = match (&q.blocker, best) {
             (Some(b), _) => (format!("✗ {b}"), Style::new().fg(RED)),
             (None, true) => ("✔ cheapest".to_owned(), theme::bold(GREEN)),
-            (None, false) if q.starts.extra > 0 => (format!("{} extra starts", thousands(q.starts.extra)), theme::dim()),
+            (None, false) if q.starts.extra > 0 => {
+                (format!("{} extra starts", thousands(q.starts.extra)), theme::dim())
+            }
             (None, false) => (String::new(), theme::dim()),
         };
-        let style = if best { theme::bold(GREEN) } else if q.blocker.is_some() { theme::dim() } else { Style::new().fg(FG) };
+        let style = if best {
+            theme::bold(GREEN)
+        } else if q.blocker.is_some() {
+            theme::dim()
+        } else {
+            Style::new().fg(FG)
+        };
         Row::new(vec![
             Span::styled(if best { "▸" } else { " " }, theme::bold(GREEN)),
             Span::styled(format!("${}", q.plan.usd), style),
@@ -162,7 +194,9 @@ fn plans_panel(s: &Summary) -> Table<'static> {
 
 fn draw_projects(f: &mut Frame, area: Rect, app: &App) {
     let mut rows: Vec<&ProjectRow> = app.est.project_rows.iter().collect();
-    let pick = |r: &ProjectRow| if app.mode == Mode::Active { (r.active_hours, r.active_usd) } else { (r.wall_hours, r.wall_usd) };
+    let pick = |r: &ProjectRow| {
+        if app.mode == Mode::Active { (r.active_hours, r.active_usd) } else { (r.wall_hours, r.wall_usd) }
+    };
     rows.sort_by(|a, b| pick(b).0.total_cmp(&pick(a).0));
     let max = rows.first().map_or(0.0, |r| pick(r).0);
     let visible = usize::from(area.height.saturating_sub(3));
@@ -173,14 +207,22 @@ fn draw_projects(f: &mut Frame, area: Rect, app: &App) {
         let frac = if max > 0.0 { h / max } else { 0.0 };
         Row::new(vec![
             Span::styled(truncate(&r.name, 28), Style::new().fg(FG)),
-            Span::styled(hbar(frac, bar_w), Style::new().fg(theme::gradient(1.0 - i as f64 / rows.len().max(1) as f64))),
+            Span::styled(
+                hbar(frac, bar_w),
+                Style::new().fg(theme::gradient(1.0 - i as f64 / rows.len().max(1) as f64)),
+            ),
             Span::styled(format!("{:>7}", hours(h)), Style::new().fg(FG)),
             Span::styled(format!("{:>10}", usd(cost)), Style::new().fg(TEAL)),
             Span::styled(format!("{:>5}", r.sessions), theme::dim()),
             Span::styled(format!("{:>6}", thousands(r.subagents)), theme::dim()),
         ])
     });
-    let title = format!("projects · {} of {} · VM cost at {} (not plan)", (start + 1).min(rows.len()), rows.len(), app.est.size.name);
+    let title = format!(
+        "projects · {} of {} · VM cost at {} (not plan)",
+        (start + 1).min(rows.len()),
+        rows.len(),
+        app.est.size.name
+    );
     let widths = [
         Constraint::Length(29),
         Constraint::Length(bar_w as u16 + 1),
@@ -197,7 +239,15 @@ fn draw_projects(f: &mut Frame, area: Rect, app: &App) {
 
 fn footer_line() -> Paragraph<'static> {
     let mut spans = Vec::new();
-    for (k, what) in [("←→", "period"), ("s", "size"), ("+/-", "idle"), ("a", "active/wall"), ("↑↓", "scroll"), ("q", "quit")] {
+    for (k, what) in [
+        ("←→", "period"),
+        ("s", "size"),
+        ("+/-", "idle"),
+        ("a", "active/wall"),
+        ("v", "subagent VMs"),
+        ("↑↓", "scroll"),
+        ("q", "quit"),
+    ] {
         spans.extend(key(k, what));
     }
     Paragraph::new(Line::from(spans))

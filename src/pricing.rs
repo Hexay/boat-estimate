@@ -102,11 +102,11 @@ pub fn quote_all(usage: &Usage, size: &Size, month_scale: f64) -> Vec<Quote> {
             let mut starts = bill_starts(&usage.starts, plan);
             starts.fees_usd *= month_scale;
             let blocker = if plan.usd < size.min_plan_usd {
-                Some(format!("{} needs the ${} plan", size.name, size.min_plan_usd))
+                Some(format!("{} needs ${}+", size.name, size.min_plan_usd))
             } else if peak > plan.at_once {
                 Some(format!("{peak} VMs at once, plan allows {}", plan.at_once))
             } else if starts.rejected > 0 {
-                Some(format!("{} starts over the start limit", starts.rejected))
+                Some(format!("{} starts over limit", starts.rejected))
             } else {
                 None
             };

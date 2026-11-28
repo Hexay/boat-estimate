@@ -1,7 +1,9 @@
 # boat-estimate
 
-Reads your Claude Code transcripts (`~/.claude/projects`) and estimates what running those sessions and
-subagents on [boat](https://boat.dev) VMs would cost per month.
+Reads your coding-agent transcripts (Claude Code, Codex CLI, Gemini CLI) and estimates what running those
+sessions and subagents on [boat](https://boat.dev) VMs would cost per month.
+
+![dashboard](docs/demo.gif)
 
 ```sh
 npx boat-estimate
@@ -27,31 +29,65 @@ Windows (PowerShell; the TLS line is for Windows PowerShell 5.1, which may defau
 | `--days N` | 30 | history window; costs are scaled to 30 days |
 | `--size` | `default` | size used for the plan pick (the table shows all sizes) |
 | `--idle MIN` | 5 | gap after which a VM counts as stopped (active estimate) |
-| `--project TEXT` | all | only project dirs containing TEXT |
-| `--dir PATH` | `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` | |
+| `--subagents` | `own` | `own`: each subagent is its own VM; `shared`: it runs on its parent session's VM |
+| `--agents` | `claude,codex,gemini` | which agents' transcripts to read |
+| `--project TEXT` | all | only projects whose (encoded) path contains TEXT |
+| `--dir PATH` | `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` | Claude Code projects dir |
 | `--plain` | off | print the report instead of the dashboard (automatic when piped) |
 | `--json` | off | full estimate as JSON |
 | `--by-project` | off | per-project breakdown (report) |
+| `--no-cache` | off | re-read every transcript |
 
 In a terminal it opens a dashboard: `←→`/`1-4` period (7d/30d/90d/all), `s` size, `+/-` idle,
-`a` active/wall, `↑↓` scroll projects, `q` quit. Transcripts load in the background; every key re-prices
-in memory.
+`a` active/wall, `v` subagent VMs, `↑↓` scroll projects, `q` quit. Transcripts load in the background; every
+key re-prices in memory.
+
+## Where transcripts come from
+
+| Agent | Location | Session / subagent |
+|---|---|---|
+| Claude Code | `$CLAUDE_CONFIG_DIR` or `~/.claude`, `projects/` | `<project>/<id>.jsonl` / `<project>/<id>/subagents/**.jsonl` |
+| Codex CLI | `$CODEX_HOME` or `~/.codex`, `sessions/` + `archived_sessions/` | `rollout-*.jsonl[.zst]`; subagents marked in `session_meta` |
+| Gemini CLI | `$GEMINI_CLI_HOME` or `~`, `.gemini/tmp/<slug>/chats/` | `session-*.jsonl` / `<parentId>/*.jsonl` |
+
+Projects are keyed by working directory, so one repo used from several agents is one project. opencode
+(SQLite), Cursor CLI and Amp aren't supported yet; see `research/agent-transcripts.md`.
+
+Reruns only read what was appended since the last run, via a cache at `~/.cache/boat-estimate/scan.bin`
+(`~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows).
 
 ## Model
 
-- Each session and each subagent (`<session>/subagents/**.jsonl`, workflow agents included) is its own VM.
-- **active**: VM runs while events arrive and stops `--idle` minutes after the last one; each resume is a
-  start. **wall clock**: first to last event, one start.
+- **active**: a VM runs while events arrive and stops `--idle` minutes after the last one; each resume is a
+  start. **wall clock**: first to last event, one start. Treat wall clock as an upper bound: it bills nights in
+  sessions resumed across days.
+- **subagents**: `own` bills every subagent as a separate VM, which is how you'd run them if each got its own
+  box. Claude Code actually runs subagents inside the parent's process, so `shared` is closer to running
+  your sessions as-is on boat.
 - Plan pick: cheapest of $20/$100/$500/$2000 that fits size, VMs at once and start ceilings; cost =
   plan + VM time past the plan + extra-start fees (trailing minute/hour/day brackets).
+- Monthly = window cost × 30 / days covered (the full window once your history predates it).
 - Prices live in `src/pricing.rs` (`PRICES_CHECKED`).
+
+### How accurate is it?
+
+`research/accuracy.md` audits the model against 14 days of real transcripts (1.5M lines):
+
+- Timestamp extraction matched the parsed JSON on every line.
+- The subagent model is the biggest lever: `own` comes out about 4× higher than `shared`.
+- `--idle` matters next. Very short values pile up start fees, and the idle tail is about 30% of VM-hours at
+  the default. Set it to boat's real auto-stop delay.
+- Gaps while a tool or background agent is still running currently count as idle. Fixing that would raise
+  VM-hours, cut starts, and change the total by about +$15–25/mo on the audited data.
+- Short windows swing a lot with day-to-day usage. Prefer `--days 14` or more.
 
 ## Release
 
-Bump `version` in `Cargo.toml`, then push a tag `v<version>`. `.github/workflows/release.yml` publishes the
-npm packages (`npm/build.mjs`: one per platform plus the `boat-estimate` launcher; needs the `NPM_TOKEN`
-repo secret) and builds static binaries for linux/macOS × x86_64/arm64 Windows x86_64/arm64 (`.zip`) and attaches them to the GitHub release. `install.sh` / `install.ps1`
-(hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest one. Without the boat.dev host:
+Bump `version` in `Cargo.toml`, then push a tag `v<version>`. `.github/workflows/release.yml` builds static
+binaries for linux/macOS/Windows × x86_64/arm64, attaches them to the GitHub release and publishes the npm
+packages (`npm/build.mjs`: one per platform plus the `boat-estimate` launcher; needs the `NPM_TOKEN` repo
+secret). `install.sh` / `install.ps1` (hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest
+release. Without the boat.dev host:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Hexay/boat-estimate/main/install.sh | sh
@@ -60,9 +96,14 @@ curl -fsSL https://raw.githubusercontent.com/Hexay/boat-estimate/main/install.sh
 
 ## Dev
 
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests on Linux/macOS/Windows and an npm packaging check.
+
 ```sh
 cargo test
 cargo build --release
-cargo build --profile profiling     # release + symbols, for perf/samply/heaptrack
-uv run --with pillow --with pyte tools/snap.py out.png --keys Right a   # dashboard screenshot
+cargo build --profile profiling                     # release + symbols, for perf/samply/heaptrack
+python3 tools/compare.py                            # headline across windows × subagent modes
+python3 tools/fake_transcripts.py /tmp/fake --days 90 --scale 12   # demo data, no real projects
+uv run --with pillow --with pyte tools/snap.py docs/demo.gif --rows 30 --wait 4 \
+  --keys s s + + a a Right Right --args="--dir /tmp/fake --agents claude --no-cache"
 ```

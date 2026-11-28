@@ -1,19 +1,20 @@
 use memchr::memchr;
 use memchr::memmem::Finder;
-use std::sync::LazyLock;
 
-static KEY: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"timestamp\":\""));
+pub const TIMESTAMP: &[u8] = b"\"timestamp\":\"";
+/// Gemini CLI's `{"$set":{"lastUpdated":…}}` lines, appended after tool calls.
+pub const LAST_UPDATED: &[u8] = b"\"lastUpdated\":\"";
 
-/// Calls `f` with the epoch-ms `timestamp` of each line in `chunk` (whole lines only), without
-/// parsing the JSON or copying lines.
+/// Calls `f` with the epoch-ms time after the first `key` (a finder for e.g. [`TIMESTAMP`]) on each line in
+/// `chunk` (whole lines only), without parsing the JSON or copying lines.
 ///
-/// Takes the first `"timestamp":"` on a line, then skips to the next newline. Text inside strings
+/// Takes the first match on a line, then skips to the next newline. Text inside strings
 /// is escaped (`\"`), so only structural keys match; the nested ones seen in practice
 /// (`attachment.timestamp`) equal the top-level value. Callers range-check to drop anything stray.
-pub fn for_each(chunk: &[u8], mut f: impl FnMut(i64)) {
+pub fn for_each(chunk: &[u8], key: &Finder, mut f: impl FnMut(i64)) {
     let mut pos = 0;
-    while let Some(i) = KEY.find(&chunk[pos..]) {
-        let value = pos + i + KEY.needle().len();
+    while let Some(i) = key.find(&chunk[pos..]) {
+        let value = pos + i + key.needle().len();
         if let Some(t) = parse_iso_ms(&chunk[value..]) {
             f(t);
         }
@@ -30,9 +31,7 @@ fn parse_iso_ms(s: &[u8]) -> Option<i64> {
         return None;
     }
     let num = |a: usize, b: usize| -> Option<i64> {
-        s[a..b].iter().try_fold(0i64, |acc, &c| {
-            c.is_ascii_digit().then(|| acc * 10 + i64::from(c - b'0'))
-        })
+        s[a..b].iter().try_fold(0i64, |acc, &c| c.is_ascii_digit().then(|| acc * 10 + i64::from(c - b'0')))
     };
     let days = days_from_civil(num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let secs = ((days * 24 + num(11, 13)?) * 60 + num(14, 16)?) * 60 + num(17, 19)?;
@@ -56,7 +55,7 @@ mod tests {
 
     fn collect(chunk: &[u8]) -> Vec<i64> {
         let mut out = Vec::new();
-        for_each(chunk, |t| out.push(t));
+        for_each(chunk, &Finder::new(TIMESTAMP), |t| out.push(t));
         out
     }
 

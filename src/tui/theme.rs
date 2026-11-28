@@ -32,7 +32,9 @@ pub fn heat(t: f64) -> Color {
 }
 
 fn lerp(a: Color, b: Color, u: f64) -> Color {
-    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (a, b) else { return a };
+    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (a, b) else {
+        return a;
+    };
     let mix = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * u).round() as u8;
     Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
 }

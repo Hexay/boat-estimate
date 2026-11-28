@@ -1,8 +1,7 @@
-use crate::estimate::{Estimate, Mode, Summary};
-use crate::fmt::{hours, sparkline, thousands, truncate, usd};
+use crate::estimate::{Estimate, Mode, Subagents, Summary};
+use crate::fmt::{count, hours, sparkline, thousands, truncate, usd};
 use crate::pricing::{PRICES_CHECKED, SIZES};
 use std::fmt::Display;
-use std::path::Path;
 
 /// ANSI styling for the plain report; a no-op when color is off.
 struct Paint(bool);
@@ -20,18 +19,19 @@ impl Paint {
     }
 }
 
-pub fn print(e: &Estimate, root: &Path, color: bool, by_project: bool) {
+pub fn print(e: &Estimate, dirs: &str, color: bool, by_project: bool) {
     let c = Paint(color);
     println!(
         "{} {}",
         c.p(" ⛵ boat-estimate ", "1;38;2;15;23;42;48;2;45;212;191"),
         c.p(
             format!(
-                "{:.0} days · {} projects · {} sessions · {} subagents",
-                e.days_covered,
-                e.projects,
-                thousands(e.sessions),
-                thousands(e.subagents)
+                "{} · {} · {} · {} · {}",
+                e.agents_label(),
+                count(e.days_covered.round() as usize, "day"),
+                count(e.projects, "project"),
+                count(e.sessions, "session"),
+                count(e.subagents, "subagent")
             ),
             DIM
         )
@@ -50,15 +50,18 @@ pub fn print(e: &Estimate, root: &Path, color: bool, by_project: bool) {
     if by_project {
         print_projects(&c, e);
     }
+    let vms = match e.subagent_vms {
+        Subagents::Own => "Every session and subagent gets its own VM (--subagents shared: on the parent's VM)",
+        Subagents::Shared => "Subagents run on their parent session's VM (--subagents own: a VM each)",
+    };
     println!(
         "\n{}",
         c.p(
             format!(
                 "active = VM stops after {} min without events (--idle); wall = first to last event.\n\
-                 Every session and subagent gets its own VM; each start/resume/fork is one boat start.\n\
+                 {vms}; each start/resume/fork is one boat start.\n\
                  Prices: docs.boat.dev/pricing, checked {PRICES_CHECKED}. Transcripts: {}",
-                e.idle_min,
-                root.display()
+                e.idle_min, dirs
             ),
             DIM
         )
@@ -116,7 +119,11 @@ fn print_plan(c: &Paint, label: &str, s: &Summary) {
     let plan = best.plan.usd;
     let mut line = format!("{} → {}/mo", c.p(format!("${plan} plan"), TEAL), c.p(usd(best.total_usd), BOLD));
     if best.vm_usd > plan {
-        line += &format!("  VM {} = plan + {}", usd(best.vm_usd), c.p(format!("{} wallet", usd(best.vm_usd - plan)), AMBER));
+        line += &format!(
+            "  VM {} = plan + {}",
+            usd(best.vm_usd),
+            c.p(format!("{} wallet", usd(best.vm_usd - plan)), AMBER)
+        );
     } else {
         line += &format!("  VM {} inside plan", usd(best.vm_usd));
     }
@@ -124,7 +131,10 @@ fn print_plan(c: &Paint, label: &str, s: &Summary) {
         line += &format!(" · {} extra starts {}", thousands(best.starts.extra), usd(best.starts.fees_usd));
     }
     if let Some(o) = s.quotes.iter().find(|o| o.plan.usd < plan) {
-        let why = o.blocker.clone().unwrap_or_else(|| format!("{} with {} extra starts", usd(o.total_usd), thousands(o.starts.extra)));
+        let why = o
+            .blocker
+            .clone()
+            .unwrap_or_else(|| format!("{} with {} extra starts", usd(o.total_usd), thousands(o.starts.extra)));
         line += &c.p(format!("   (${} plan: {why})", o.plan.usd), DIM);
     }
     println!("  {label:<11} {line}");
@@ -133,7 +143,13 @@ fn print_plan(c: &Paint, label: &str, s: &Summary) {
 fn print_projects(c: &Paint, e: &Estimate) {
     println!(
         "\n{}",
-        c.p(format!("{:<34}{:>9}{:>10}{:>10}{:>10}{:>11}", "project", "sessions", "subagents", "active h", "wall h", e.size.name), BOLD)
+        c.p(
+            format!(
+                "{:<34}{:>9}{:>10}{:>10}{:>10}{:>11}",
+                "project", "sessions", "subagents", "active h", "wall h", e.size.name
+            ),
+            BOLD
+        )
     );
     for r in &e.project_rows {
         println!(

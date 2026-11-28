@@ -8,11 +8,16 @@ pub fn usd_short(v: f64) -> String {
     if v >= 1000.0 { format!("${}", thousands(v.round() as usize)) } else { usd(v) }
 }
 
+/// "1 day", "3,009 sessions".
+pub fn count(n: usize, noun: &str) -> String {
+    if n == 1 { format!("1 {noun}") } else { format!("{} {noun}s", thousands(n)) }
+}
+
 pub fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -74,7 +79,13 @@ mod tests {
 
     #[test]
     fn shortens_sibling_projects() {
-        let all = ["-srv-agents-work-boat", "-srv-agents-work-bluemap-reverse", "-srv-agents-work-acacia", "-srv-agents-work-chips", "-home-agent"];
+        let all = [
+            "-srv-agents-work-boat",
+            "-srv-agents-work-bluemap-reverse",
+            "-srv-agents-work-acacia",
+            "-srv-agents-work-chips",
+            "-home-agent",
+        ];
         assert_eq!(short_project_name(all[0], &all), "boat");
         assert_eq!(short_project_name(all[1], &all), "bluemap-reverse");
         assert_eq!(short_project_name(all[4], &all), "home-agent");
