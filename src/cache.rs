@@ -9,7 +9,8 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const MAGIC: &[u8; 8] = b"boatest1";
+// v2: timestamps now pack a busy bit in the low bit (see model::pack); v1's raw ms would misread.
+const MAGIC: &[u8; 8] = b"boatest2";
 /// Bytes before `offset` hashed to detect a rewritten file.
 pub const CHECK_LEN: u64 = 64;
 

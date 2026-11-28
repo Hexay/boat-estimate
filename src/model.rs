@@ -1,6 +1,20 @@
 pub const HOUR_MS: i64 = 3_600_000;
 pub const DAY_MS: i64 = 24 * HOUR_MS;
 
+/// Event times carry a "busy" flag ([`timestamps::is_busy`]) in their low bit: the line ending this
+/// event's gap was a returning tool result or subagent, so the gap was work, not an idle stop. The
+/// flag costs the event up to 1 ms of precision, which is noise against a monthly dollar estimate.
+const BUSY_BIT: i64 = 1;
+pub fn pack(t: i64, busy: bool) -> i64 {
+    (t & !BUSY_BIT) | i64::from(busy)
+}
+fn time(packed: i64) -> i64 {
+    packed & !BUSY_BIT
+}
+fn busy(packed: i64) -> bool {
+    packed & BUSY_BIT != 0
+}
+
 /// VM runtime implied by a set of timelines under one model.
 pub struct Usage {
     pub vm_hours: f64,
@@ -73,13 +87,16 @@ impl Usage {
 }
 
 /// The VM runs while events arrive and stops `idle_ms` after the last one; the next event resumes it.
+/// A gap past `idle_ms` does not stop the VM when the event ending it is busy (a tool or subagent was
+/// running through the gap), so those events are packed with the busy bit set. See [`pack`].
 pub fn active<'a>(timelines: impl IntoIterator<Item = &'a [i64]>, idle_ms: i64) -> Usage {
     let mut intervals = Vec::new();
     for ts in timelines {
-        let mut seg_start = ts[0];
+        let mut seg_start = time(ts[0]);
         let mut last = seg_start;
-        for &t in &ts[1..] {
-            if t - last > idle_ms {
+        for &packed in &ts[1..] {
+            let t = time(packed);
+            if t - last > idle_ms && !busy(packed) {
                 intervals.push((seg_start, last + idle_ms));
                 seg_start = t;
             }
@@ -92,7 +109,7 @@ pub fn active<'a>(timelines: impl IntoIterator<Item = &'a [i64]>, idle_ms: i64) 
 
 /// The VM runs from a timeline's first event to its last, idle or not.
 pub fn wall<'a>(timelines: impl IntoIterator<Item = &'a [i64]>) -> Usage {
-    Usage::from_intervals(timelines.into_iter().map(|ts| (ts[0], ts[ts.len() - 1])).collect())
+    Usage::from_intervals(timelines.into_iter().map(|ts| (time(ts[0]), time(ts[ts.len() - 1]))).collect())
 }
 
 #[cfg(test)]
@@ -110,6 +127,15 @@ mod tests {
         let u = active([ts(&[0, 1, 3, 240, 242]).as_slice()], 5 * MIN);
         assert_eq!(u.starts, vec![0, 240 * MIN]);
         assert!((u.vm_hours - (8.0 + 7.0) / 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn busy_event_does_not_split_the_gap() {
+        // Same times, but the event ending the long gap is busy: one VM, no resume, no idle tail.
+        let marked = vec![pack(0, false), pack(MIN, false), pack(240 * MIN, true), pack(242 * MIN, false)];
+        let u = active([marked.as_slice()], 5 * MIN);
+        assert_eq!(u.starts, vec![0], "a busy gap keeps one VM running");
+        assert!((u.vm_hours - (242.0 + 5.0) / 60.0).abs() < 1e-9);
     }
 
     #[test]

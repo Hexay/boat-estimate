@@ -128,9 +128,10 @@ fn scan_from(src: &Source, offset: u64, check: Option<u64>) -> io::Result<Option
 /// into the next block and doubling the buffer when one line outgrows it. `end` is relative.
 fn scan_lines(r: &mut impl Read, agent: Agent) -> io::Result<Scanned> {
     let finders: Vec<_> = agent.keys().iter().map(Finder::new).collect();
+    let markers = [Finder::new(timestamps::TOOL_RESULT), Finder::new(timestamps::TASK_NOTIFICATION)];
     let scan = |chunk: &[u8], out: &mut Vec<i64>| {
         for key in &finders {
-            timestamps::for_each(chunk, key, |t| out.push(t));
+            timestamps::for_each(chunk, key, &markers, |t, busy| out.push(crate::model::pack(t, busy)));
         }
     };
     let mut buf = vec![0u8; 1 << 20];

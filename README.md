@@ -59,8 +59,10 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
 ## Model
 
 - **active**: a VM runs while events arrive and stops `--idle` minutes after the last one; each resume is a
-  start. **wall clock**: first to last event, one start. Treat wall clock as an upper bound: it bills nights in
-  sessions resumed across days.
+  start. A gap doesn't count as a stop when the event ending it is a returning tool result or a subagent
+  handing back (the VM was busy through the gap), so long tool and agent runs stay one VM. **wall clock**:
+  first to last event, one start. Treat wall clock as an upper bound: it bills nights in sessions resumed
+  across days.
 - **subagents**: `shared` (default) puts subagents on their parent session's VM, since Claude Code runs them
   inside the parent's process. `own` bills each as a separate VM, for flows that fan out to their own boxes.
 - Plan pick: cheapest of $20/$100/$500/$2000 that fits size, VMs at once and start ceilings; cost =
@@ -76,8 +78,8 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
 - The subagent model is the biggest lever: `own` comes out about 4× higher than the default `shared`.
 - `--idle` matters next. Very short values pile up start fees, and the idle tail is about 30% of VM-hours at
   the default. Set it to boat's real auto-stop delay.
-- Gaps while a tool or background agent is still running currently count as idle. Fixing that would raise
-  VM-hours, cut starts, and change the total by about +$15–25/mo on the audited data.
+- Gaps bounded by a returning tool result or subagent are counted as busy, not idle (since v0.2.1). On the
+  audited data that raised VM-hours about 38%, cut starts about 60%, and moved the total roughly +$10/mo.
 - Short windows swing a lot with day-to-day usage. Prefer `--days 14` or more.
 
 ## Release

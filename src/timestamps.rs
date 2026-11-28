@@ -1,25 +1,39 @@
-use memchr::memchr;
 use memchr::memmem::Finder;
+use memchr::{memchr, memrchr};
 
 pub const TIMESTAMP: &[u8] = b"\"timestamp\":\"";
 /// Gemini CLI's `{"$set":{"lastUpdated":…}}` lines, appended after tool calls.
 pub const LAST_UPDATED: &[u8] = b"\"lastUpdated\":\"";
 
-/// Calls `f` with the epoch-ms time after the first `key` (a finder for e.g. [`TIMESTAMP`]) on each line in
-/// `chunk` (whole lines only), without parsing the JSON or copying lines.
+/// Lines that end a gap while the VM was still working: a returning tool result, or a subagent
+/// handing back. A gap bounded by one of these is busy time, not an idle stop. See [`is_busy`].
+pub const TOOL_RESULT: &[u8] = b"\"type\":\"tool_result\"";
+pub const TASK_NOTIFICATION: &[u8] = b"<task-notification>";
+
+/// True when `line` carries a busy marker ([`TOOL_RESULT`] or [`TASK_NOTIFICATION`]).
+pub fn is_busy(line: &[u8], markers: &[Finder]) -> bool {
+    markers.iter().any(|m| m.find(line).is_some())
+}
+
+/// Calls `f(time, busy)` for the epoch-ms time after the first `key` (a finder for e.g.
+/// [`TIMESTAMP`]) on each line in `chunk` (whole lines only), without parsing the JSON or copying
+/// lines; `busy` is `is_busy` over that whole line against `markers`.
 ///
 /// Takes the first match on a line, then skips to the next newline. Text inside strings
 /// is escaped (`\"`), so only structural keys match; the nested ones seen in practice
 /// (`attachment.timestamp`) equal the top-level value. Callers range-check to drop anything stray.
-pub fn for_each(chunk: &[u8], key: &Finder, mut f: impl FnMut(i64)) {
+pub fn for_each(chunk: &[u8], key: &Finder, markers: &[Finder], mut f: impl FnMut(i64, bool)) {
     let mut pos = 0;
     while let Some(i) = key.find(&chunk[pos..]) {
-        let value = pos + i + key.needle().len();
+        let at = pos + i;
+        let value = at + key.needle().len();
+        let line_start = memrchr(b'\n', &chunk[pos..at]).map_or(pos, |j| pos + j + 1);
+        let line_end = memchr(b'\n', &chunk[value..]).map(|n| value + n);
         if let Some(t) = parse_iso_ms(&chunk[value..]) {
-            f(t);
+            f(t, is_busy(&chunk[line_start..line_end.unwrap_or(chunk.len())], markers));
         }
-        match memchr(b'\n', &chunk[value..]) {
-            Some(n) => pos = value + n + 1,
+        match line_end {
+            Some(e) => pos = e + 1,
             None => return,
         }
     }
@@ -55,7 +69,7 @@ mod tests {
 
     fn collect(chunk: &[u8]) -> Vec<i64> {
         let mut out = Vec::new();
-        for_each(chunk, &Finder::new(TIMESTAMP), |t| out.push(t));
+        for_each(chunk, &Finder::new(TIMESTAMP), &[], |t, _| out.push(t));
         out
     }
 
@@ -70,6 +84,20 @@ mod tests {
             "\n",
         );
         assert_eq!(collect(chunk.as_bytes()), vec![1_794_068_229_873, 1_000]);
+    }
+
+    #[test]
+    fn busy_marker_is_per_line_not_leaked_across_lines() {
+        let markers = [Finder::new(TOOL_RESULT), Finder::new(TASK_NOTIFICATION)];
+        let chunk = concat!(
+            r#"{"type":"user","content":[{"type":"tool_result"}],"timestamp":"2026-01-01T00:00:01.000Z"}"#,
+            "\n",
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:02.000Z"}"#,
+            "\n",
+        );
+        let mut out = Vec::new();
+        for_each(chunk.as_bytes(), &Finder::new(TIMESTAMP), &markers, |t, busy| out.push((t, busy)));
+        assert_eq!(out, vec![(1_767_225_601_000, true), (1_767_225_602_000, false)]);
     }
 
     #[test]
