@@ -60,23 +60,22 @@ jobs:
   npm:
     needs: build
     runs-on: ubuntu-24.04
+    # Trusted publishing (OIDC): each package lists this repo + release.yml on npmjs.com, so no token.
     permissions:
       contents: read
       id-token: write
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      # setup-node puts a placeholder in NODE_AUTH_TOKEN when it's empty, so gate on the secret itself.
-      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, registry-url: "https://registry.npmjs.org" }
+        with: { node-version: 22 }
+      - run: npm install -g npm@11
       - uses: actions/download-artifact@v4
         with: { merge-multiple: true, path: dist }
       - run: npm/stage.sh dist "${GITHUB_REF_NAME#v}" npm-dist
-      - name: publish (platform packages first, launcher last)
-        if: env.HAS_NPM_TOKEN == 'true'
+      - name: publish (platform packages first, launcher last; skips versions already up, so reruns work)
         run: |
           for d in npm-dist/boat-estimate-*/ npm-dist/boat-estimate/; do
+            spec="$(node -p "const p=require('./$d/package.json'); p.name+'@'+p.version")"
+            if npm view "$spec" version >/dev/null 2>&1; then echo "$spec already published"; continue; fi
             npm publish --access public --provenance "$d"
           done

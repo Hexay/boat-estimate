@@ -50,8 +50,8 @@ struct Args {
     /// Break VM time down per project (report only)
     #[arg(long)]
     by_project: bool,
-    /// Bill each subagent as its own VM, or on its parent session's VM (how Claude Code runs them)
-    #[arg(long, value_enum, default_value_t = Subagents::Own)]
+    /// Run subagents on their parent session's VM (how Claude Code runs them), or bill each as its own VM
+    #[arg(long, value_enum, default_value_t = Subagents::Shared)]
     subagents: Subagents,
     /// Re-read every transcript instead of only what changed since the last run
     #[arg(long)]

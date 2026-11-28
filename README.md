@@ -29,7 +29,7 @@ Windows (PowerShell; the TLS line is for Windows PowerShell 5.1, which may defau
 | `--days N` | 30 | history window; costs are scaled to 30 days |
 | `--size` | `default` | size used for the plan pick (the table shows all sizes) |
 | `--idle MIN` | 5 | gap after which a VM counts as stopped (active estimate) |
-| `--subagents` | `own` | `own`: each subagent is its own VM; `shared`: it runs on its parent session's VM |
+| `--subagents` | `shared` | `shared`: subagents run on their parent session's VM; `own`: each is its own VM |
 | `--agents` | `claude,codex,gemini` | which agents' transcripts to read |
 | `--project TEXT` | all | only projects whose (encoded) path contains TEXT |
 | `--dir PATH` | `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` | Claude Code projects dir |
@@ -61,9 +61,8 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
 - **active**: a VM runs while events arrive and stops `--idle` minutes after the last one; each resume is a
   start. **wall clock**: first to last event, one start. Treat wall clock as an upper bound: it bills nights in
   sessions resumed across days.
-- **subagents**: `own` bills every subagent as a separate VM, which is how you'd run them if each got its own
-  box. Claude Code actually runs subagents inside the parent's process, so `shared` is closer to running
-  your sessions as-is on boat.
+- **subagents**: `shared` (default) puts subagents on their parent session's VM, since Claude Code runs them
+  inside the parent's process. `own` bills each as a separate VM, for flows that fan out to their own boxes.
 - Plan pick: cheapest of $20/$100/$500/$2000 that fits size, VMs at once and start ceilings; cost =
   plan + VM time past the plan + extra-start fees (trailing minute/hour/day brackets).
 - Monthly = window cost × 30 / days covered (the full window once your history predates it).
@@ -74,7 +73,7 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
 `research/accuracy.md` audits the model against 14 days of real transcripts (1.5M lines):
 
 - Timestamp extraction matched the parsed JSON on every line.
-- The subagent model is the biggest lever: `own` comes out about 4× higher than `shared`.
+- The subagent model is the biggest lever: `own` comes out about 4× higher than the default `shared`.
 - `--idle` matters next. Very short values pile up start fees, and the idle tail is about 30% of VM-hours at
   the default. Set it to boat's real auto-stop delay.
 - Gaps while a tool or background agent is still running currently count as idle. Fixing that would raise
@@ -85,8 +84,8 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
 
 Bump `version` in `Cargo.toml`, then push a tag `v<version>`. `.github/workflows/release.yml` builds static
 binaries for linux/macOS/Windows × x86_64/arm64, attaches them to the GitHub release and publishes the npm
-packages (`npm/build.mjs`: one per platform plus the `boat-estimate` launcher; needs the `NPM_TOKEN` repo
-secret). `install.sh` / `install.ps1` (hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest
+packages (`npm/build.mjs`: one per platform plus the `boat-estimate` launcher) via npm trusted publishing:
+each package's npmjs.com settings list repo `Hexay/boat-estimate`, workflow `release.yml`. `install.sh` / `install.ps1` (hosted at `boat.dev/estimate.sh` / `.ps1`) download the latest
 release. Without the boat.dev host:
 
 ```sh
