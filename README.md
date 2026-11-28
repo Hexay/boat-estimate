@@ -80,6 +80,8 @@ Reruns only read what was appended since the last run, via a cache at `~/.cache/
   the default. Set it to boat's real auto-stop delay.
 - Gaps bounded by a returning tool result or subagent are counted as busy, not idle (since v0.2.1). On the
   audited data that raised VM-hours about 38%, cut starts about 60%, and moved the total roughly +$10/mo.
+- A resume within 10 minutes of its stop usually takes back the kept machine, which boat doesn't count as a
+  start (since v0.2.2). That cut starts about 24% on 14 and 30 days of data, with no change in dollars.
 - Short windows swing a lot with day-to-day usage. Prefer `--days 14` or more.
 
 ## Release

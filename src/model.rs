@@ -24,10 +24,13 @@ pub struct Usage {
     pub starts: Vec<i64>,
 }
 
+/// A resume this soon after its stop usually takes back the kept machine, which boat doesn't count as
+/// a start (docs.boat.dev/limits, /snapshots/stop#resume-within-10-minutes).
+pub const KEPT_MACHINE_MS: i64 = 10 * 60_000;
+
 impl Usage {
-    fn from_intervals(intervals: Vec<(i64, i64)>) -> Self {
+    fn new(intervals: Vec<(i64, i64)>, mut starts: Vec<i64>) -> Self {
         let ms: i64 = intervals.iter().map(|(s, e)| e - s).sum();
-        let mut starts: Vec<i64> = intervals.iter().map(|i| i.0).collect();
         starts.sort_unstable();
         Usage { vm_hours: ms as f64 / HOUR_MS as f64, intervals, starts }
     }
@@ -89,27 +92,36 @@ impl Usage {
 /// The VM runs while events arrive and stops `idle_ms` after the last one; the next event resumes it.
 /// A gap past `idle_ms` does not stop the VM when the event ending it is busy (a tool or subagent was
 /// running through the gap), so those events are packed with the busy bit set. See [`pack`].
+/// A resume within [`KEPT_MACHINE_MS`] of the stop is not a start.
 pub fn active<'a>(timelines: impl IntoIterator<Item = &'a [i64]>, idle_ms: i64) -> Usage {
     let mut intervals = Vec::new();
+    let mut starts = Vec::new();
     for ts in timelines {
         let mut seg_start = time(ts[0]);
         let mut last = seg_start;
+        starts.push(seg_start);
         for &packed in &ts[1..] {
             let t = time(packed);
             if t - last > idle_ms && !busy(packed) {
-                intervals.push((seg_start, last + idle_ms));
+                let stop = last + idle_ms;
+                intervals.push((seg_start, stop));
+                if t - stop > KEPT_MACHINE_MS {
+                    starts.push(t);
+                }
                 seg_start = t;
             }
             last = t;
         }
         intervals.push((seg_start, last + idle_ms));
     }
-    Usage::from_intervals(intervals)
+    Usage::new(intervals, starts)
 }
 
 /// The VM runs from a timeline's first event to its last, idle or not.
 pub fn wall<'a>(timelines: impl IntoIterator<Item = &'a [i64]>) -> Usage {
-    Usage::from_intervals(timelines.into_iter().map(|ts| (time(ts[0]), time(ts[ts.len() - 1]))).collect())
+    let intervals: Vec<_> = timelines.into_iter().map(|ts| (time(ts[0]), time(ts[ts.len() - 1]))).collect();
+    let starts = intervals.iter().map(|i| i.0).collect();
+    Usage::new(intervals, starts)
 }
 
 #[cfg(test)]
@@ -127,6 +139,14 @@ mod tests {
         let u = active([ts(&[0, 1, 3, 240, 242]).as_slice()], 5 * MIN);
         assert_eq!(u.starts, vec![0, 240 * MIN]);
         assert!((u.vm_hours - (8.0 + 7.0) / 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn quick_resume_takes_back_the_kept_machine() {
+        // Stops at 8 and 25; the resume at 17 (9 min later) is kept, the one at 36 (11 min) is a start.
+        let u = active([ts(&[0, 3, 17, 20, 36]).as_slice()], 5 * MIN);
+        assert_eq!(u.starts, vec![0, 36 * MIN]);
+        assert_eq!(u.intervals.len(), 3, "the stopped gaps are still unbilled");
     }
 
     #[test]
